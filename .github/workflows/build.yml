@@ -75,6 +75,15 @@ jobs:
           test "$(stat -c %s "$d/gc2083-t23.bin")" -eq 176288
           printf '%s  %s\n' "$(sha256sum "$d/gc2083-t23.bin" | cut -d' ' -f1)" "$d/gc2083-t23.bin"
 
+      - name: Free disk space and add swap
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo swapoff -a
+          sudo fallocate -l 8G /mnt/swapfile
+          sudo chmod 600 /mnt/swapfile
+          sudo mkswap /mnt/swapfile
+          sudo swapon /mnt/swapfile
+          free -h; df -h /
       - name: Build the image
         working-directory: openipc
         run: make BOARD=t23_lite_fuwei-t23zn-gc2083
