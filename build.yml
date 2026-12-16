@@ -1,0 +1,108 @@
+name: Build OpenIPC for Fuwei/Houwei T23ZN
+
+# Builds the private device profile on a GitHub Linux runner. This workspace
+# has no Linux, git or Docker, so the image is produced here instead.
+#
+# The workflow checks out THIS repository (the device profile), clones
+# OpenIPC/firmware, copies the profile over it, builds the board and uploads
+# the resulting archives. Nothing is pushed to OpenIPC and no camera is
+# touched by the build.
+
+on:
+  workflow_dispatch:
+    inputs:
+      firmware_ref:
+        description: 'OpenIPC/firmware ref to build against (branch, tag or full SHA); blank uses HEAD'
+        required: false
+        default: ''
+  push:
+    branches: [main, master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+
+    steps:
+      - name: Check out this device profile
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        # Mirrors `make deps` in OpenIPC/firmware. kconfiglib is only used by
+        # the repo's own Kconfig graph check, but installing it keeps a future
+        # build script that calls that check working.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            automake autotools-dev bc build-essential cpio curl file fzf git \
+            libncurses-dev libtool lzop make rsync unzip wget libssl-dev \
+            python3 python3-pip
+          python3 -m pip install --user --break-system-packages kconfiglib
+
+      - name: Clone OpenIPC firmware
+        # The driver patch is against ingenic-opensdk@HEAD, which can drift.
+        # Pin a known-good firmware SHA through workflow_dispatch if a later
+        # upstream change makes the patch stop applying.
+        env:
+          FIRMWARE_REF: ${{ inputs.firmware_ref }}
+        run: |
+          if [ -n "$FIRMWARE_REF" ]; then
+            git clone https://github.com/OpenIPC/firmware.git openipc
+            git -C openipc checkout "$FIRMWARE_REF"
+          else
+            git clone --depth=1 https://github.com/OpenIPC/firmware.git openipc
+          fi
+
+      - name: Apply the T23 + GC2083 device profile
+        # `src/.` copies dotfiles too; the profile has no workflow of its own.
+        run: cp -afv devices/t23_lite_fuwei-t23zn-gc2083/. openipc/
+
+      - name: Materialise the extracted GC2083 params
+        # The tuning blob came from the user's flash dump, so it is stored here
+        # as text: GitHub's web editor cannot create a binary file, and a
+        # binary in a repository would be published as source. Decode it into
+        # the path the ingenic-osdrv-t23 package installs from.
+        run: |
+          d=openipc/general/package/ingenic-osdrv-t23/files/sensor/params
+          base64 -d "$d/gc2083-t23.bin.base64" > "$d/gc2083-t23.bin"
+          test "$(stat -c %s "$d/gc2083-t23.bin")" -eq 176288
+          printf '%s  %s\n' "$(sha256sum "$d/gc2083-t23.bin" | cut -d' ' -f1)" "$d/gc2083-t23.bin"
+
+      - name: Build the image
+        working-directory: openipc
+        run: make BOARD=t23_lite_fuwei-t23zn-gc2083
+
+      - name: Check the archives
+        run: |
+          set -eu
+          ls -lh openipc/output/images/*.tgz
+          for f in openipc/output/images/*.tgz; do
+            tar -tzf "$f" >/dev/null
+          done
+          # The .md5sum files live inside the archives (repack removes the
+          # loose ones). Verify them there, so a bad archive never ships.
+          for f in openipc/output/images/*.tgz; do
+            d=$(mktemp -d)
+            tar -xzf "$f" -C "$d"
+            (cd "$d" && md5sum -c ./*.md5sum)
+            rm -rf "$d"
+          done
+
+      - name: Upload firmware
+        uses: actions/upload-artifact@v4
+        with:
+          name: t23_lite_fuwei-t23zn-gc2083
+          path: |
+            openipc/output/images/*.tgz
+            openipc/output/images/firmware.bin
+            openipc/output/images/uImage
+            openipc/output/images/rootfs.squashfs
+          if-no-files-found: error
+          retention-days: 30
