@@ -1,0 +1,5 @@
+# This repository holds only a device profile. Build outputs belong to the
+# OpenIPC/firmware tree the workflow clones, never here.
+output/
+build/
+/*.tgz
