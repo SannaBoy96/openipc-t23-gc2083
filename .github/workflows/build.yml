@@ -89,8 +89,8 @@ jobs:
         run: make BOARD=t23_lite_fuwei-t23zn-gc2083
 
       - name: Diagnose
-      if: always()
-      run: |
+         if: always()
+         run: |
         free -h; df -h /
         sudo dmesg | grep -i -E 'out of memory|killed process' | tail -20 || true
 
